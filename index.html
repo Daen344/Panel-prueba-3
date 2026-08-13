@@ -1,0 +1,1284 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<title>Mi Panel</title>
+<meta name="theme-color" content="#0B0B0D" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="Mi Panel" />
+<link rel="manifest" href="manifest.json" />
+<link rel="apple-touch-icon" href="icon-192.png" />
+<link rel="icon" href="icon-192.png" />
+<style>
+  html, body { background: #0B0B0D; margin: 0; padding: 0; overscroll-behavior-y: none; }
+  * { -webkit-tap-highlight-color: transparent; }
+  input[type="number"]::-webkit-outer-spin-button,
+  input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+  input[type="number"] { -moz-appearance: textfield; }
+  #boot-error { display:none; color:#FF6B7A; font-family: monospace; font-size: 13px; padding: 20px; white-space: pre-wrap; }
+  #boot-status { color:#85858C; font-family: monospace; font-size: 12px; padding: 20px; }
+</style>
+</head>
+<body>
+<div id="boot-status">Cargando…</div>
+<div id="boot-error"></div>
+<div id="root"></div>
+<script>
+  // Muestra cualquier error en pantalla en vez de dejar la pantalla negra en blanco
+  window.addEventListener("error", function (e) {
+    var el = document.getElementById("boot-error");
+    var status = document.getElementById("boot-status");
+    if (status) status.style.display = "none";
+    if (el) {
+      el.style.display = "block";
+      el.textContent = "Error al cargar la app:\n" + (e.message || e) + "\n" + (e.filename ? (e.filename + ":" + e.lineno) : "");
+    }
+  });
+  function scriptFailed(name) {
+    var el = document.getElementById("boot-error");
+    var status = document.getElementById("boot-status");
+    if (status) status.style.display = "none";
+    if (el) {
+      el.style.display = "block";
+      el.textContent = "No se pudo cargar: " + name + "\nRevisa tu conexión a internet e intenta de nuevo.";
+    }
+  }
+  setTimeout(function () {
+    var status = document.getElementById("boot-status");
+    var el = document.getElementById("boot-error");
+    var root = document.getElementById("root");
+    if (status && status.style.display !== "none" && root && root.children.length === 0) {
+      status.style.display = "none";
+      if (el) {
+        el.style.display = "block";
+        el.textContent = "La app está tardando demasiado en cargar.\nRevisa tu conexión a internet y vuelve a intentar (recarga la página).";
+      }
+    }
+  }, 12000);
+</script>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js" onerror="scriptFailed('React (unpkg.com)')"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" onerror="scriptFailed('ReactDOM (unpkg.com)')"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js" onerror="scriptFailed('Babel (unpkg.com)')"></script>
+<script src="https://cdn.tailwindcss.com" onerror="scriptFailed('Tailwind (cdn.tailwindcss.com)')"></script>
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useMemo } = React;
+
+// ---- localStorage wrapper (mimics the old window.storage async API) ----
+async function lsGet(key) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === null) throw new Error("not found");
+    return { key, value: raw, shared: false };
+  } catch (e) {
+    throw e;
+  }
+}
+async function lsSet(key, value) {
+  try {
+    localStorage.setItem(key, value);
+    return { key, value, shared: false };
+  } catch (e) {
+    console.error("localStorage set failed", e);
+    return null;
+  }
+}
+
+// ---- design tokens ----
+const EMBER = "#FF5A36";
+const TEAL = "#3ED9A3";
+const AMBER = "#FFB648";
+const VIOLET = "#9C8CFF";
+const ROSE = "#FF6B7A";
+const DAY_MS = 86400000;
+
+function todayKey() {
+  return new Date().toISOString().slice(0, 10);
+}
+function last7Days() {
+  const out = [];
+  for (let i = 6; i >= 0; i--) out.push(new Date(Date.now() - i * DAY_MS).toISOString().slice(0, 10));
+  return out;
+}
+function uid(p) {
+  return `${p}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+}
+function fmtMoney(n) {
+  return n.toLocaleString("es-ES", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+// ---- lightweight inline icon set (replaces lucide-react) ----
+const ICON_PATHS = {
+  Plus: "M12 5v14M5 12h14",
+  Check: "M20 6 9 17l-5-5",
+  Flame: "M12 2c1 3-3 4-3 8a3 3 0 0 0 6 0c0-1-1-2-1-3 2 1 4 4 4 7a6 6 0 0 1-12 0c0-4 2-6 3-8 1-2 2-3 3-4Z",
+  Dumbbell: "M6.5 6.5 17.5 17.5M4 8l2-2 3 3-2 2-3-3Zm10 10 2-2 3 3-2 2-3-3ZM2 6l2-2M20 18l2 2M9 3l2 2M15 19l2 2",
+  Wallet: "M3 7a2 2 0 0 1 2-2h13a1 1 0 0 1 1 1v3M3 7v11a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-6a2 2 0 0 0-2-2h-4a2 2 0 1 0 0 4h5",
+  Trash2: "M4 7h16M9 7V4h6v3M6 7l1 13a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-13M10 11v6M14 11v6",
+  TrendingUp: "M3 17l6-6 4 4 8-8M15 7h6v6",
+  TrendingDown: "M3 7l6 6 4-4 8 8M15 17h6v-6",
+  Home: "M3 11l9-8 9 8M5 10v10h14V10",
+  ChevronRight: "M9 6l6 6-6 6",
+  Award: "M12 2a5 5 0 1 0 0 10 5 5 0 0 0 0-10ZM8.5 11l-2 9 5.5-3 5.5 3-2-9",
+  Utensils: "M6 2v8M4 2v5a2 2 0 0 0 4 0V2M6 10v12M18 2c-2 2-2 6-2 8s2 3 2 3v9",
+  Briefcase: "M3 8h18v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8Zm5 0V6a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2",
+  HeartPulse: "M20.8 8.6a4.6 4.6 0 0 0-7.8-3.3L12 6.3l-1-1a4.6 4.6 0 0 0-7.8 4.6c.4 1 1 1.9 2 2.9L12 20l6.8-7.2M2 12h4l2-3 3 6 2-4h3",
+  Gamepad2: "M6 12h4M8 10v4M15 11h.01M18 13h.01M4 7h16l1 9a3 3 0 0 1-5.4 1.8L14 16h-4l-1.6 1.8A3 3 0 0 1 3 16Z",
+  Download: "M12 3v12M7 10l5 5 5-5M4 20h16",
+  CalendarClock: "M8 2v3M16 2v3M4 8h16M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v13a3 3 0 1 1-6-1 3 3 0 1 1 6 1M15 15v2l1.3 1.3",
+  AlertCircle: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM12 8v5M12 16h.01",
+  ListTodo: "M4 6h2m0 0 1 1 2-2M4 12h2m0 0 1 1 2-2M4 18h2m0 0 1 1 2-2M11 6h9M11 12h9M11 18h9",
+};
+function Icon({ name, size = 16, color = "currentColor", strokeWidth = 2 }) {
+  const d = ICON_PATHS[name];
+  if (!d) return null;
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round">
+      <path d={d} />
+    </svg>
+  );
+}
+
+// ---- lightweight chart replacements (replace recharts) ----
+function Sparkline({ data, color, height = 56, showLabels = false }) {
+  const w = 300;
+  const h = height;
+  const padTop = 4;
+  const padBottom = showLabels ? 14 : 4;
+  const chartH = h - padTop - padBottom;
+  const max = 100;
+  const min = 0;
+  const step = data.length > 1 ? w / (data.length - 1) : w;
+  const pts = data.map((d, i) => {
+    const x = i * step;
+    const y = padTop + chartH - ((d.pct - min) / (max - min)) * chartH;
+    return [x, y];
+  });
+  const linePath = pts.map((p, i) => `${i === 0 ? "M" : "L"}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(" ");
+  const areaPath = `${linePath} L${pts[pts.length - 1][0].toFixed(1)},${h - padBottom} L${pts[0][0].toFixed(1)},${h - padBottom} Z`;
+  const gid = `spark-${color.replace("#", "")}`;
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} width="100%" height="100%" preserveAspectRatio="none">
+      <defs>
+        <linearGradient id={gid} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={color} stopOpacity="0.5" />
+          <stop offset="100%" stopColor={color} stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <path d={areaPath} fill={`url(#${gid})`} stroke="none" />
+      <path d={linePath} fill="none" stroke={color} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
+      {pts.map((p, i) => (
+        <circle key={i} cx={p[0]} cy={p[1]} r="3" fill={color} />
+      ))}
+      {showLabels &&
+        data.map((d, i) => (
+          <text key={i} x={pts[i][0]} y={h - 2} fontSize="9" fill="#55555C" textAnchor="middle">
+            {d.day}
+          </text>
+        ))}
+    </svg>
+  );
+}
+function MiniBars({ data, posColor, negColor, height = 48 }) {
+  const w = 300;
+  const h = height;
+  const padBottom = 12;
+  const chartH = h - padBottom;
+  const max = Math.max(1, ...data.map((d) => Math.abs(d.net)));
+  const bw = (w / data.length) * 0.6;
+  const gap = (w / data.length) * 0.4;
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} width="100%" height="100%" preserveAspectRatio="none">
+      {data.map((d, i) => {
+        const bh = Math.max(2, (Math.abs(d.net) / max) * (chartH - 4));
+        const x = i * (bw + gap) + gap / 2;
+        const y = chartH - bh;
+        return (
+          <g key={i}>
+            <rect x={x} y={y} width={bw} height={bh} rx="3" fill={d.net >= 0 ? posColor : negColor} />
+            <text x={x + bw / 2} y={h - 2} fontSize="9" fill="#55555C" textAnchor="middle">
+              {d.day}
+            </text>
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+const HABIT_COLORS = ["#FF5A36", "#FFB648", "#3ED9A3", "#9C8CFF", "#5AC8FA", "#FF6B7A"];
+const CATEGORY_META = {
+  General: { icon: "Wallet", color: "#85858C" },
+  Comida: { icon: "Utensils", color: AMBER },
+  Trabajo: { icon: "Briefcase", color: TEAL },
+  Salud: { icon: "HeartPulse", color: VIOLET },
+  Ocio: { icon: "Gamepad2", color: ROSE },
+};
+const CATEGORIES = Object.keys(CATEGORY_META);
+const FREQ_META = {
+  once: { label: "Único", short: "una vez", factor: 0 },
+  daily: { label: "Diario", short: "por día", factor: 30 },
+  weekly: { label: "Semanal", short: "por semana", factor: 4.345 },
+  monthly: { label: "Mensual", short: "por mes", factor: 1 },
+};
+const FREQUENCIES = Object.keys(FREQ_META);
+
+const INITIAL_HABITS = [
+  { id: "h1", name: "Beber 2L de agua", streak: 0, best: 0, log: {}, color: HABIT_COLORS[0], freqPerWeek: 7 },
+  { id: "h2", name: "Leer 10 páginas", streak: 0, best: 0, log: {}, color: HABIT_COLORS[2], freqPerWeek: 7 },
+  { id: "h3", name: "Meditar 10 min", streak: 0, best: 0, log: {}, color: HABIT_COLORS[3], freqPerWeek: 7 },
+];
+const INITIAL_WORKOUTS = [
+  { id: "w1", name: "Press banca", weight: 22, reps: 12, day: todayKey() },
+  { id: "w2", name: "Sentadilla", weight: 40, reps: 10, day: todayKey() },
+];
+const INITIAL_TX = [
+  { id: "x1", label: "Salario", amount: 1765.8, type: "income", cat: "Trabajo", freq: "monthly", ts: Date.now() - 3 * DAY_MS },
+  { id: "x2", label: "Supermercado", amount: 120, type: "expense", cat: "Comida", freq: "weekly", ts: Date.now() - 2 * DAY_MS },
+  { id: "x3", label: "Gimnasio", amount: 30, type: "expense", cat: "Salud", freq: "monthly", ts: Date.now() - 1 * DAY_MS },
+];
+const INITIAL_BILLS = [
+  { id: "b1", name: "Moto", amount: 90, dueDay: 5, cat: "General", paidLog: {} },
+  { id: "b2", name: "Teléfono", amount: 25, dueDay: 15, cat: "General", paidLog: {} },
+];
+const INITIAL_TASKS = [{ id: "t1", text: "Ejemplo: llamar al banco", done: false, ts: Date.now() }];
+
+const TABS = [
+  { id: "home", label: "Inicio", icon: "Home", color: "#EDEDEF" },
+  { id: "habits", label: "Hábitos", icon: "Flame", color: EMBER },
+  { id: "workouts", label: "Entreno", icon: "Dumbbell", color: AMBER },
+  { id: "finances", label: "Finanzas", icon: "Wallet", color: TEAL },
+  { id: "tasks", label: "Tareas", icon: "ListTodo", color: VIOLET },
+];
+
+function Card({ children, className = "", style }) {
+  return (
+    <div className={`rounded-2xl border border-white/[0.06] ${className}`} style={{ background: "#17171A", ...style }}>
+      {children}
+    </div>
+  );
+}
+
+function Ring({ pct, color, size = 44, stroke = 4, children }) {
+  const r = (size - stroke) / 2;
+  const c = 2 * Math.PI * r;
+  return (
+    <div className="relative shrink-0" style={{ width: size, height: size }}>
+      <svg viewBox={`0 0 ${size} ${size}`} className="-rotate-90" style={{ width: size, height: size }}>
+        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="#26262A" strokeWidth={stroke} />
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={r}
+          fill="none"
+          stroke={color}
+          strokeWidth={stroke}
+          strokeLinecap="round"
+          strokeDasharray={c}
+          strokeDashoffset={c * (1 - pct)}
+          style={{ transition: "stroke-dashoffset 0.4s ease" }}
+        />
+      </svg>
+      <div className="absolute inset-0 flex items-center justify-center">{children}</div>
+    </div>
+  );
+}
+
+function StatChip({ label, value, color }) {
+  return (
+    <div className="flex-1 rounded-xl px-3 py-2.5" style={{ background: "#1C1C20" }}>
+      <div className="text-[10px] text-[#85858C] mb-0.5">{label}</div>
+      <div className="text-[15px] font-semibold" style={{ fontFamily: "'JetBrains Mono', monospace", color: color || "#EDEDEF" }}>
+        {value}
+      </div>
+    </div>
+  );
+}
+
+function Inline({ value, onChange, onSubmit, onCancel, placeholder, autoFocus, submitColor }) {
+  return (
+    <div className="flex items-center gap-2 mt-3 flex-wrap" style={{ animation: "fadeIn 0.15s ease" }}>
+      <input
+        autoFocus={autoFocus}
+        value={value}
+        onChange={onChange}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") onSubmit();
+          if (e.key === "Escape") onCancel();
+        }}
+        placeholder={placeholder}
+        className="flex-1 min-w-[120px] bg-transparent border-b border-white/10 text-[13px] outline-none py-1.5 placeholder:text-[#55555C] focus:border-white/30 transition-colors"
+      />
+      <button onClick={onSubmit} className="text-[12px] px-3 py-1.5 rounded-lg font-medium" style={{ background: submitColor, color: "#0B0B0D" }}>
+        Añadir
+      </button>
+    </div>
+  );
+}
+
+function AddButton({ onClick, label }) {
+  return (
+    <button
+      onClick={onClick}
+      className="w-full flex items-center justify-center gap-1.5 text-[12px] text-[#85858C] hover:text-[#EDEDEF] mt-3 px-1 py-2 rounded-lg border border-dashed border-white/10 hover:border-white/20 transition-colors"
+    >
+      <Icon name="Plus" size={13} /> {label}
+    </button>
+  );
+}
+
+function EmptyState({ text }) {
+  return <div className="text-[11.5px] text-[#55555C] text-center py-6">{text}</div>;
+}
+
+function PersonalOS() {
+  const [tab, setTab] = useState("home");
+  const [habits, setHabits] = useState(INITIAL_HABITS);
+  const [workouts, setWorkouts] = useState(INITIAL_WORKOUTS);
+  const [tx, setTx] = useState(INITIAL_TX);
+  const [budgets, setBudgets] = useState({});
+  const [bills, setBills] = useState(INITIAL_BILLS);
+  const [tasks, setTasks] = useState(INITIAL_TASKS);
+  const [loaded, setLoaded] = useState(false);
+
+  const [newHabit, setNewHabit] = useState("");
+  const [newHabitFreq, setNewHabitFreq] = useState("7");
+  const [addingHabit, setAddingHabit] = useState(false);
+  const [newTxLabel, setNewTxLabel] = useState("");
+  const [newTxAmount, setNewTxAmount] = useState("");
+  const [newTxType, setNewTxType] = useState("expense");
+  const [newTxCat, setNewTxCat] = useState("General");
+  const [newTxFreq, setNewTxFreq] = useState("once");
+  const [newTxDays, setNewTxDays] = useState("");
+  const [addingTx, setAddingTx] = useState(false);
+  const [txFilter, setTxFilter] = useState("all");
+  const [newBill, setNewBill] = useState({ name: "", amount: "", day: "" });
+  const [addingBill, setAddingBill] = useState(false);
+  const [newTask, setNewTask] = useState("");
+  const [addingTask, setAddingTask] = useState(false);
+  const [newSet, setNewSet] = useState({ name: "", weight: "", reps: "" });
+  const [addingSet, setAddingSet] = useState(false);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await lsGet("personal-os-state");
+        if (res && res.value) {
+          const p = JSON.parse(res.value);
+          if (p.habits) setHabits(p.habits);
+          if (p.workouts) setWorkouts(p.workouts);
+          if (p.tx) setTx(p.tx);
+          if (p.budgets) setBudgets(p.budgets);
+          if (p.bills) setBills(p.bills);
+          if (p.tasks) setTasks(p.tasks);
+        }
+      } catch (e) {
+        /* no state yet */
+      } finally {
+        setLoaded(true);
+      }
+    })();
+  }, []);
+
+  useEffect(() => {
+    if (!loaded) return;
+    const t = setTimeout(async () => {
+      try {
+        await lsSet("personal-os-state", JSON.stringify({ habits, workouts, tx, budgets, bills, tasks }));
+      } catch (e) {
+        console.error("save failed", e);
+      }
+    }, 300);
+    return () => clearTimeout(t);
+  }, [habits, workouts, tx, budgets, bills, tasks, loaded]);
+
+  const today = todayKey();
+
+  // ---- habits ----
+  function toggleHabit(id) {
+    setHabits((prev) =>
+      prev.map((h) => {
+        if (h.id !== id) return h;
+        const done = !!h.log[today];
+        const log = { ...h.log, [today]: !done };
+        const streak = !done ? h.streak + 1 : Math.max(0, h.streak - 1);
+        return { ...h, log, streak, best: Math.max(h.best || 0, streak) };
+      })
+    );
+  }
+  function addHabit() {
+    const name = newHabit.trim();
+    if (!name) return setAddingHabit(false);
+    const color = HABIT_COLORS[habits.length % HABIT_COLORS.length];
+    setHabits((p) => [...p, { id: uid("h"), name, streak: 0, best: 0, log: {}, color, freqPerWeek: Math.min(7, Math.max(1, Number(newHabitFreq) || 7)) }]);
+    setNewHabit("");
+    setNewHabitFreq("7");
+    setAddingHabit(false);
+  }
+  const deleteHabit = (id) => setHabits((p) => p.filter((h) => h.id !== id));
+  const weekCount = (h) => last7Days().filter((d) => h.log[d]).length;
+  const doneToday = habits.filter((h) => h.log[today]).length;
+  const bestStreak = Math.max(0, ...habits.map((h) => h.best || 0));
+  const weekData = useMemo(
+    () =>
+      last7Days().map((day) => {
+        const done = habits.filter((h) => h.log[day]).length;
+        return { day: day.slice(8), pct: habits.length ? Math.round((done / habits.length) * 100) : 0 };
+      }),
+    [habits]
+  );
+
+  // ---- workouts ----
+  function lastSetFor(name) {
+    const matches = workouts.filter((w) => w.name.toLowerCase() === name.trim().toLowerCase());
+    return matches.length ? matches[matches.length - 1] : null;
+  }
+  function addSet() {
+    const name = newSet.name.trim();
+    if (!name) return setAddingSet(false);
+    setWorkouts((p) => [...p, { id: uid("w"), name, weight: Number(newSet.weight) || 0, reps: Number(newSet.reps) || 0, day: today }]);
+    setNewSet({ name: "", weight: "", reps: "" });
+    setAddingSet(false);
+  }
+  const deleteSet = (id) => setWorkouts((p) => p.filter((w) => w.id !== id));
+  const todaySets = workouts.filter((w) => w.day === today);
+  const totalVolume = todaySets.reduce((s, w) => s + w.weight * w.reps, 0);
+  const groupedWorkouts = useMemo(() => {
+    const map = {};
+    workouts.forEach((w) => {
+      map[w.name] = map[w.name] || [];
+      map[w.name].push(w);
+    });
+    return Object.entries(map);
+  }, [workouts]);
+
+  // ---- finances ----
+  const income = tx.filter((t) => t.type === "income").reduce((s, t) => s + t.amount, 0);
+  const expense = tx.filter((t) => t.type === "expense").reduce((s, t) => s + t.amount, 0);
+  const balance = income - expense;
+  function monthlyEquivalent(t) {
+    const factor = FREQ_META[t.freq || "once"].factor;
+    const days = t.freq === "weekly" ? t.daysPerWeek || 1 : 1;
+    return t.amount * days * factor;
+  }
+  const monthlyIncome = tx.filter((t) => t.type === "income" && t.freq !== "once").reduce((s, t) => s + monthlyEquivalent(t), 0);
+  const monthlyExpense = tx.filter((t) => t.type === "expense" && t.freq !== "once").reduce((s, t) => s + monthlyEquivalent(t), 0);
+  const monthlyNet = monthlyIncome - monthlyExpense;
+  const oneTimeIncome = tx.filter((t) => t.type === "income" && (t.freq || "once") === "once").reduce((s, t) => s + t.amount, 0);
+  const oneTimeExpense = tx.filter((t) => t.type === "expense" && (t.freq || "once") === "once").reduce((s, t) => s + t.amount, 0);
+  function addTx() {
+    const label = newTxLabel.trim();
+    const amount = Number(newTxAmount);
+    if (!label || !amount) return setAddingTx(false);
+    const daysPerWeek = newTxFreq === "weekly" && newTxDays ? Math.min(7, Math.max(1, Number(newTxDays))) : undefined;
+    setTx((p) => [...p, { id: uid("x"), label, amount, type: newTxType, cat: newTxCat, freq: newTxFreq, daysPerWeek, ts: Date.now() }]);
+    setNewTxLabel("");
+    setNewTxAmount("");
+    setNewTxCat("General");
+    setNewTxFreq("once");
+    setNewTxDays("");
+    setAddingTx(false);
+  }
+  const deleteTx = (id) => setTx((p) => p.filter((t) => t.id !== id));
+  const catBreakdown = useMemo(() => {
+    const map = {};
+    tx.filter((t) => t.type === "expense").forEach((t) => {
+      map[t.cat] = (map[t.cat] || 0) + t.amount;
+    });
+    return Object.entries(map)
+      .map(([cat, amount]) => ({ cat, amount }))
+      .sort((a, b) => b.amount - a.amount);
+  }, [tx]);
+  const maxCat = Math.max(1, ...catBreakdown.map((c) => c.amount));
+  const filteredTx = txFilter === "all" ? tx : tx.filter((t) => t.cat === txFilter);
+  function setBudget(cat, value) {
+    setBudgets((p) => ({ ...p, [cat]: Number(value) || 0 }));
+  }
+  // ---- fixed bills ----
+  const monthKey = today.slice(0, 7);
+  const todayDay = new Date().getDate();
+  function toggleBillPaid(id) {
+    setBills((p) =>
+      p.map((b) => (b.id === id ? { ...b, paidLog: { ...b.paidLog, [monthKey]: !b.paidLog[monthKey] } } : b))
+    );
+  }
+  function addBill() {
+    const name = newBill.name.trim();
+    const amount = Number(newBill.amount);
+    const day = Math.min(31, Math.max(1, Number(newBill.day) || 1));
+    if (!name || !amount) return setAddingBill(false);
+    setBills((p) => [...p, { id: uid("b"), name, amount, dueDay: day, cat: "General", paidLog: {} }]);
+    setNewBill({ name: "", amount: "", day: "" });
+    setAddingBill(false);
+  }
+  const deleteBill = (id) => setBills((p) => p.filter((b) => b.id !== id));
+  const sortedBills = useMemo(() => bills.slice().sort((a, b) => a.dueDay - b.dueDay), [bills]);
+  const billsPaidCount = bills.filter((b) => b.paidLog[monthKey]).length;
+  const billsTotal = bills.reduce((s, b) => s + b.amount, 0);
+  // ---- tasks ----
+  function addTask() {
+    const text = newTask.trim();
+    if (!text) return setAddingTask(false);
+    setTasks((p) => [...p, { id: uid("t"), text, done: false, ts: Date.now() }]);
+    setNewTask("");
+    setAddingTask(false);
+  }
+  function toggleTask(id) {
+    setTasks((p) => p.map((t) => (t.id === id ? { ...t, done: !t.done } : t)));
+  }
+  const deleteTask = (id) => setTasks((p) => p.filter((t) => t.id !== id));
+  const pendingTasks = tasks.filter((t) => !t.done);
+  const doneTasks = tasks.filter((t) => t.done);
+  function exportData() {
+    const data = { habits, workouts, tx, budgets, bills, tasks, exportedAt: new Date().toISOString() };
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `tu-panel-${today}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }
+  const weekFinance = useMemo(
+    () =>
+      last7Days().map((day) => {
+        const dayTx = tx.filter((t) => new Date(t.ts).toISOString().slice(0, 10) === day);
+        const net = dayTx.reduce((s, t) => s + (t.type === "income" ? t.amount : -t.amount), 0);
+        return { day: day.slice(8), net };
+      }),
+    [tx]
+  );
+
+  const activeTab = TABS.find((t) => t.id === tab);
+
+  return (
+    <div
+      className="min-h-screen w-full pb-24"
+      style={{
+        background: "radial-gradient(1000px 500px at 15% -10%, #201216 0%, #0B0B0D 55%)",
+        color: "#EDEDEF",
+        fontFamily: "'Inter', ui-sans-serif, system-ui, sans-serif",
+      }}
+    >
+      <style>{`
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+        @keyframes screenIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+        .screen { animation: screenIn 0.22s ease; }
+      `}</style>
+
+      <header className="px-5 pt-7 pb-4 sm:px-8 max-w-3xl mx-auto flex items-start justify-between">
+        <div>
+          <div className="text-[11px] tracking-[0.22em] text-[#85858C] mb-1" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
+            {new Date().toLocaleDateString("es-ES", { weekday: "long", day: "numeric", month: "long" }).toUpperCase()}
+          </div>
+          <h1 className="text-[26px] font-semibold tracking-tight" style={{ fontFamily: "'Space Grotesk', sans-serif" }}>
+            {tab === "home" ? "Tu panel" : activeTab.label}
+          </h1>
+        </div>
+        <button
+          onClick={exportData}
+          className="mt-1.5 flex items-center gap-1.5 text-[11px] text-[#85858C] hover:text-[#EDEDEF] px-2.5 py-1.5 rounded-lg border border-white/10 hover:border-white/20 transition-colors shrink-0"
+        >
+          <Icon name="Download" size={12} /> Exportar
+        </button>
+      </header>
+
+      <main key={tab} className="screen px-4 sm:px-8 flex flex-col gap-4 max-w-3xl mx-auto">
+        {tab === "home" && (
+          <>
+            <div className="grid grid-cols-2 gap-3">
+              <button onClick={() => setTab("habits")} className="text-left">
+                <Card className="p-4 h-full hover:border-white/[0.12] transition-colors">
+                  <div className="flex items-center justify-between mb-3">
+                    <Icon name="Flame" size={16} color={EMBER} />
+                    <Icon name="ChevronRight" size={13} className="text-[#55555C]" />
+                  </div>
+                  <div className="text-[20px] font-semibold" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
+                    {doneToday}/{habits.length}
+                  </div>
+                  <div className="text-[11.5px] text-[#85858C] mt-0.5">hábitos hoy</div>
+                </Card>
+              </button>
+              <button onClick={() => setTab("workouts")} className="text-left">
+                <Card className="p-4 h-full hover:border-white/[0.12] transition-colors">
+                  <div className="flex items-center justify-between mb-3">
+                    <Icon name="Dumbbell" size={16} color={AMBER} />
+                    <Icon name="ChevronRight" size={13} className="text-[#55555C]" />
+                  </div>
+                  <div className="text-[20px] font-semibold" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
+                    {todaySets.length}
+                  </div>
+                  <div className="text-[11.5px] text-[#85858C] mt-0.5">series hoy</div>
+                </Card>
+              </button>
+              <button onClick={() => setTab("finances")} className="text-left">
+                <Card className="p-4 h-full hover:border-white/[0.12] transition-colors">
+                  <div className="flex items-center justify-between mb-3">
+                    <Icon name="Wallet" size={16} color={TEAL} />
+                    <Icon name="ChevronRight" size={13} className="text-[#55555C]" />
+                  </div>
+                  <div className="text-[20px] font-semibold" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
+                    ${fmtMoney(balance)}
+                  </div>
+                  <div className="text-[11.5px] text-[#85858C] mt-0.5">balance</div>
+                </Card>
+              </button>
+              <button onClick={() => setTab("tasks")} className="text-left">
+                <Card className="p-4 h-full hover:border-white/[0.12] transition-colors">
+                  <div className="flex items-center justify-between mb-3">
+                    <Icon name="ListTodo" size={16} color={VIOLET} />
+                    <Icon name="ChevronRight" size={13} className="text-[#55555C]" />
+                  </div>
+                  <div className="text-[20px] font-semibold" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
+                    {pendingTasks.length}
+                  </div>
+                  <div className="text-[11.5px] text-[#85858C] mt-0.5">tareas pendientes</div>
+                </Card>
+              </button>
+            </div>
+
+            <Card className="p-4">
+              <div className="flex items-center gap-2 mb-2 text-[13px] text-[#85858C]">
+                <Icon name="Award" size={13} color={EMBER} /> Racha más larga: <span style={{ color: "#EDEDEF" }}>{bestStreak} días</span>
+              </div>
+              <div className="h-14">
+                <Sparkline data={weekData} color={EMBER} height={56} showLabels={false} />
+              </div>
+            </Card>
+          </>
+        )}
+
+        {tab === "habits" && (
+          <Card className="p-4 sm:p-5">
+            <div className="flex gap-3 mb-4">
+              <StatChip label="Hoy" value={`${doneToday}/${habits.length}`} color={EMBER} />
+              <StatChip label="Mejor racha" value={`${bestStreak}d`} color={EMBER} />
+            </div>
+
+            <div className="flex items-center gap-4 mb-4">
+              <Ring pct={habits.length ? doneToday / habits.length : 0} color={EMBER} size={56} stroke={5}>
+                <span className="text-[14px] font-semibold" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
+                  {habits.length ? Math.round((doneToday / habits.length) * 100) : 0}%
+                </span>
+              </Ring>
+              <div className="flex-1 h-16">
+                <Sparkline data={weekData} color={EMBER} height={64} showLabels={true} />
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-2">
+              {habits.map((h) => {
+                const done = !!h.log[today];
+                const color = h.color || EMBER;
+                const freq = h.freqPerWeek || 7;
+                const wCount = weekCount(h);
+                const metWeekly = wCount >= freq;
+                return (
+                  <div key={h.id} className="group rounded-xl px-3 py-2.5 transition-colors" style={{ background: "#1C1C20" }}>
+                    <div className="flex items-center gap-3">
+                      <button
+                        onClick={() => toggleHabit(h.id)}
+                        className="w-6 h-6 rounded-full flex items-center justify-center border shrink-0 transition-all duration-150"
+                        style={{
+                          borderColor: done ? color : "#3A3A40",
+                          background: done ? color : "transparent",
+                          transform: done ? "scale(1.08)" : "scale(1)",
+                        }}
+                      >
+                        {done && <Icon name="Check" size={13} color="#0B0B0D" strokeWidth={3} />}
+                      </button>
+                      <div className="flex-1 min-w-0">
+                        <div className="text-[13.5px]">{h.name}</div>
+                      </div>
+                      {freq === 7 ? (
+                        <span className="text-[11px] flex items-center gap-1 text-[#85858C]" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
+                          <Icon name="Flame" size={11} color={h.streak > 0 ? color : "#4A4A50"} />
+                          {h.streak}
+                        </span>
+                      ) : (
+                        <span
+                          className="text-[10.5px] px-1.5 py-0.5 rounded"
+                          style={{ color: metWeekly ? TEAL : "#85858C", background: metWeekly ? `${TEAL}1F` : "#232328" }}
+                        >
+                          {metWeekly ? "cumplido" : `${freq}x/sem`}
+                        </span>
+                      )}
+                      <button onClick={() => deleteHabit(h.id)} className="opacity-0 group-hover:opacity-100 text-[#85858C] hover:text-[#FF6B7A] transition-all">
+                        <Icon name="Trash2" size={12} />
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-1.5 mt-2 pl-9">
+                      {last7Days().map((day) => {
+                        const on = !!h.log[day];
+                        return (
+                          <div
+                            key={day}
+                            className="w-4 h-4 rounded-[5px] transition-colors"
+                            style={{ background: on ? color : "#26262A" }}
+                            title={day}
+                          />
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+              {habits.length === 0 && <EmptyState text="Sin hábitos todavía. Añade el primero." />}
+            </div>
+
+            {addingHabit ? (
+              <div className="flex flex-col gap-2 mt-1 animate-[fadeIn_0.15s_ease]">
+                <Inline
+                  autoFocus
+                  value={newHabit}
+                  onChange={(e) => setNewHabit(e.target.value)}
+                  onSubmit={addHabit}
+                  onCancel={() => setAddingHabit(false)}
+                  placeholder="Nuevo hábito…"
+                  submitColor={EMBER}
+                />
+                <div className="flex items-center gap-2 pl-1">
+                  <span className="text-[10.5px] text-[#65656C] shrink-0">Veces por semana:</span>
+                  <input
+                    type="number"
+                    min="1"
+                    max="7"
+                    value={newHabitFreq}
+                    onChange={(e) => setNewHabitFreq(e.target.value)}
+                    onBlur={() => setNewHabitFreq((v) => String(Math.min(7, Math.max(1, Number(v) || 1))))}
+                    className="w-14 bg-transparent border-b border-white/10 text-[12px] outline-none py-1 placeholder:text-[#55555C]"
+                  />
+                </div>
+              </div>
+            ) : (
+              <AddButton onClick={() => setAddingHabit(true)} label="Añadir hábito" />
+            )}
+          </Card>
+        )}
+
+        {tab === "workouts" && (
+          <Card className="p-4 sm:p-5">
+            <div className="flex gap-3 mb-4">
+              <StatChip label="Series hoy" value={todaySets.length} color={AMBER} />
+              <StatChip label="Volumen hoy" value={`${totalVolume}kg`} color={AMBER} />
+            </div>
+            {groupedWorkouts.some(([, sets]) => sets.length > 1) === false && groupedWorkouts.length > 0 && (
+              <div className="text-[10.5px] text-[#65656C] mb-3 leading-snug">
+                Registra el mismo ejercicio otra vez y verás aquí la comparación con tu serie anterior.
+              </div>
+            )}
+
+            <div className="flex flex-col gap-3">
+              {groupedWorkouts.map(([name, sets]) => {
+                return (
+                  <div key={name} className="rounded-xl px-3 py-2.5" style={{ background: "#1C1C20" }}>
+                    <div className="flex items-center justify-between mb-2">
+                      <div className="text-[13px] font-medium">{name}</div>
+                      {sets.length > 1 && <span className="text-[10px] text-[#65656C]">{sets.length} series registradas</span>}
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                      {sets.map((w, i) => {
+                        const prev = i > 0 ? sets[i - 1] : null;
+                        const deltaKg = prev ? w.weight - prev.weight : 0;
+                        return (
+                          <div key={w.id} className="group flex items-center justify-between">
+                            <span className="text-[11.5px] text-[#85858C]">{w.day === today ? "hoy" : w.day}</span>
+                            <div className="flex items-center gap-3">
+                              {prev && (
+                                <span className="text-[10px] text-[#55555C]" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
+                                  anterior: {prev.weight}kg × {prev.reps}
+                                </span>
+                              )}
+                              {prev && deltaKg !== 0 && (
+                                <span
+                                  className="text-[10px] px-1 rounded"
+                                  style={{ color: deltaKg > 0 ? TEAL : ROSE, background: `${deltaKg > 0 ? TEAL : ROSE}14` }}
+                                >
+                                  {deltaKg > 0 ? "+" : ""}
+                                  {deltaKg}kg
+                                </span>
+                              )}
+                              <span className="text-[12.5px]" style={{ fontFamily: "'JetBrains Mono', monospace", color: AMBER }}>
+                                {w.weight}kg × {w.reps}
+                              </span>
+                              <button onClick={() => deleteSet(w.id)} className="opacity-0 group-hover:opacity-100 text-[#85858C] hover:text-[#FF6B7A] transition-all">
+                                <Icon name="Trash2" size={11} />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+              {groupedWorkouts.length === 0 && <EmptyState text="Sin ejercicios registrados." />}
+            </div>
+
+            {addingSet ? (
+              <div className="flex flex-col gap-2 mt-3 animate-[fadeIn_0.15s_ease]">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <input
+                    autoFocus
+                    value={newSet.name}
+                    onChange={(e) => setNewSet((s) => ({ ...s, name: e.target.value }))}
+                    placeholder="Ejercicio"
+                    className="flex-1 min-w-[100px] bg-transparent border-b border-white/10 text-[13px] outline-none py-1.5 placeholder:text-[#55555C]"
+                  />
+                  <input
+                    value={newSet.weight}
+                    onChange={(e) => setNewSet((s) => ({ ...s, weight: e.target.value }))}
+                    placeholder="kg"
+                    type="number"
+                    className="w-14 bg-transparent border-b border-white/10 text-[13px] outline-none py-1.5 placeholder:text-[#55555C]"
+                  />
+                  <input
+                    value={newSet.reps}
+                    onChange={(e) => setNewSet((s) => ({ ...s, reps: e.target.value }))}
+                    placeholder="reps"
+                    type="number"
+                    className="w-16 bg-transparent border-b border-white/10 text-[13px] outline-none py-1.5 placeholder:text-[#55555C]"
+                  />
+                  <button onClick={addSet} className="text-[12px] px-3 py-1.5 rounded-lg font-medium" style={{ background: AMBER, color: "#0B0B0D" }}>
+                    Añadir
+                  </button>
+                </div>
+                {newSet.name.trim() && lastSetFor(newSet.name) && (
+                  <div className="text-[10.5px] text-[#65656C]">
+                    Anterior en "{newSet.name.trim()}": {lastSetFor(newSet.name).weight}kg × {lastSetFor(newSet.name).reps} reps
+                  </div>
+                )}
+              </div>
+            ) : (
+              <AddButton onClick={() => setAddingSet(true)} label="Registrar serie" />
+            )}
+          </Card>
+        )}
+
+        {tab === "finances" && (
+          <Card className="p-4 sm:p-5">
+            <div className="rounded-xl px-4 py-3 mb-3" style={{ background: "#1C1C20" }}>
+              <div className="text-[11px] text-[#85858C] mb-1">Total registrado</div>
+              <div className="text-[26px] font-semibold" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
+                ${fmtMoney(balance)}
+              </div>
+              <div className="flex items-center gap-4 mt-2 mb-3 text-[12px]">
+                <span className="flex items-center gap-1" style={{ color: TEAL }}>
+                  <Icon name="TrendingUp" size={12} /> ${fmtMoney(income)}
+                </span>
+                <span className="flex items-center gap-1" style={{ color: ROSE }}>
+                  <Icon name="TrendingDown" size={12} /> ${fmtMoney(expense)}
+                </span>
+              </div>
+              <div className="h-12">
+                <MiniBars data={weekFinance} posColor={TEAL} negColor={ROSE} height={48} />
+              </div>
+            </div>
+
+            <div className="rounded-xl px-4 py-3 mb-3 border" style={{ background: "#1C1C20", borderColor: monthlyNet >= 0 ? `${TEAL}33` : `${ROSE}33` }}>
+              <div className="text-[11px] text-[#85858C] mb-1">Ritmo mensual estimado</div>
+              <div className="text-[11px] text-[#65656C] mb-2 leading-snug">
+                Convierte tus movimientos marcados como diarios, semanales o mensuales a un equivalente por mes, para que puedas comparar ingresos y gastos en la misma unidad de tiempo.
+              </div>
+              <div className="text-[22px] font-semibold mb-2" style={{ fontFamily: "'JetBrains Mono', monospace", color: monthlyNet >= 0 ? TEAL : ROSE }}>
+                {monthlyNet >= 0 ? "+" : "−"}${fmtMoney(Math.abs(monthlyNet))}
+                <span className="text-[11px] text-[#85858C] font-normal ml-1">/ mes</span>
+              </div>
+              <div className="flex items-center gap-4 text-[12px] mb-1">
+                <span className="flex items-center gap-1" style={{ color: TEAL }}>
+                  <Icon name="TrendingUp" size={12} /> ${fmtMoney(monthlyIncome)}/mes
+                </span>
+                <span className="flex items-center gap-1" style={{ color: ROSE }}>
+                  <Icon name="TrendingDown" size={12} /> ${fmtMoney(monthlyExpense)}/mes
+                </span>
+              </div>
+              {(oneTimeIncome > 0 || oneTimeExpense > 0) && (
+                <div className="text-[10.5px] text-[#55555C] mt-1.5">
+                  + movimientos únicos: ${fmtMoney(oneTimeIncome)} recibido, ${fmtMoney(oneTimeExpense)} gastado (no se repiten cada mes)
+                </div>
+              )}
+            </div>
+
+            {catBreakdown.length > 0 && (
+              <div className="rounded-xl px-4 py-3 mb-3" style={{ background: "#1C1C20" }}>
+                <div className="text-[11px] text-[#85858C] mb-2.5">Gasto por categoría · presupuesto</div>
+                <div className="flex flex-col gap-3">
+                  {catBreakdown.map(({ cat, amount }) => {
+                    const meta = CATEGORY_META[cat] || CATEGORY_META.General;
+                    const limit = budgets[cat] || 0;
+                    const over = limit > 0 && amount > limit;
+                    const pctOfLimit = limit > 0 ? Math.min(100, (amount / limit) * 100) : (amount / maxCat) * 100;
+                    const barColor = limit > 0 ? (over ? ROSE : meta.color) : meta.color;
+                    return (
+                      <div key={cat} className="flex items-center gap-2.5">
+                        <div
+                          className="w-6 h-6 rounded-lg flex items-center justify-center shrink-0"
+                          style={{ background: `${meta.color}1F`, color: meta.color }}
+                        >
+                          <Icon name={meta.icon} size={12} />
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center justify-between text-[11.5px] mb-1">
+                            <span>{cat}</span>
+                            <span style={{ fontFamily: "'JetBrains Mono', monospace", color: over ? ROSE : "#85858C" }}>
+                              ${fmtMoney(amount)}
+                              {limit > 0 && <span className="text-[#55555C]"> / ${fmtMoney(limit)}</span>}
+                            </span>
+                          </div>
+                          <div className="h-1.5 rounded-full overflow-hidden" style={{ background: "#26262A" }}>
+                            <div className="h-full rounded-full transition-all" style={{ width: `${pctOfLimit}%`, background: barColor }} />
+                          </div>
+                        </div>
+                        <input
+                          value={budgets[cat] || ""}
+                          onChange={(e) => setBudget(cat, e.target.value)}
+                          placeholder="límite"
+                          type="number"
+                          className="w-14 shrink-0 bg-transparent border-b border-white/10 text-[11px] outline-none py-1 text-right placeholder:text-[#55555C]"
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="rounded-xl px-4 py-3 mb-3" style={{ background: "#1C1C20" }}>
+              <div className="flex items-center justify-between mb-2.5">
+                <div className="flex items-center gap-1.5 text-[11px] text-[#85858C]">
+                  <Icon name="CalendarClock" size={13} /> Pagos fijos del mes
+                </div>
+                {bills.length > 0 && (
+                  <span className="text-[10.5px] text-[#85858C]" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
+                    {billsPaidCount}/{bills.length} pagados
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-col gap-2">
+                {sortedBills.map((b) => {
+                  const paid = !!b.paidLog[monthKey];
+                  const overdue = !paid && b.dueDay < todayDay;
+                  const dueSoon = !paid && !overdue && b.dueDay - todayDay <= 3;
+                  return (
+                    <div key={b.id} className="group flex items-center gap-2.5 rounded-lg px-2.5 py-2" style={{ background: "#202024" }}>
+                      <button
+                        onClick={() => toggleBillPaid(b.id)}
+                        className="w-6 h-6 rounded-full flex items-center justify-center border shrink-0 transition-all"
+                        style={{ borderColor: paid ? TEAL : overdue ? ROSE : "#3A3A40", background: paid ? TEAL : "transparent" }}
+                      >
+                        {paid && <Icon name="Check" size={13} color="#0B0B0D" strokeWidth={3} />}
+                        {!paid && overdue && <Icon name="AlertCircle" size={12} color={ROSE} />}
+                      </button>
+                      <div className="flex-1 min-w-0">
+                        <div className="text-[13px]" style={{ color: paid ? "#65656C" : "#EDEDEF", textDecoration: paid ? "line-through" : "none" }}>
+                          {b.name}
+                        </div>
+                        <div className="text-[10.5px] mt-0.5" style={{ color: overdue ? ROSE : dueSoon ? AMBER : "#65656C" }}>
+                          día {b.dueDay} de cada mes{overdue ? " · vencido" : dueSoon ? " · próximo" : ""}
+                        </div>
+                      </div>
+                      <span className="text-[13px] shrink-0" style={{ fontFamily: "'JetBrains Mono', monospace", color: "#85858C" }}>
+                        ${fmtMoney(b.amount)}
+                      </span>
+                      <button onClick={() => deleteBill(b.id)} className="opacity-0 group-hover:opacity-100 text-[#85858C] hover:text-[#FF6B7A] transition-all shrink-0">
+                        <Icon name="Trash2" size={12} />
+                      </button>
+                    </div>
+                  );
+                })}
+                {bills.length === 0 && <EmptyState text="Añade plazo fijo." />}
+              </div>
+
+              {bills.length > 0 && (
+                <div className="text-[10.5px] text-[#55555C] mt-2.5">Total fijo mensual: ${fmtMoney(billsTotal)}</div>
+              )}
+
+              {addingBill ? (
+                <div className="flex items-center gap-2 mt-3 flex-wrap animate-[fadeIn_0.15s_ease]">
+                  <input
+                    autoFocus
+                    value={newBill.name}
+                    onChange={(e) => setNewBill((s) => ({ ...s, name: e.target.value }))}
+                    placeholder="Nombre (ej. Moto)"
+                    className="flex-1 min-w-[100px] bg-transparent border-b border-white/10 text-[13px] outline-none py-1.5 placeholder:text-[#55555C]"
+                  />
+                  <input
+                    value={newBill.amount}
+                    onChange={(e) => setNewBill((s) => ({ ...s, amount: e.target.value }))}
+                    placeholder="Monto"
+                    type="number"
+                    className="w-16 bg-transparent border-b border-white/10 text-[13px] outline-none py-1.5 placeholder:text-[#55555C]"
+                  />
+                  <input
+                    value={newBill.day}
+                    onChange={(e) => setNewBill((s) => ({ ...s, day: e.target.value }))}
+                    placeholder="Día (1-31)"
+                    type="number"
+                    min="1"
+                    max="31"
+                    className="w-20 bg-transparent border-b border-white/10 text-[13px] outline-none py-1.5 placeholder:text-[#55555C]"
+                  />
+                  <button onClick={addBill} className="text-[12px] px-3 py-1.5 rounded-lg font-medium ml-auto" style={{ background: TEAL, color: "#0B0B0D" }}>
+                    Añadir
+                  </button>
+                </div>
+              ) : (
+                <AddButton onClick={() => setAddingBill(true)} label="Añadir pago fijo" />
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 mb-2 overflow-x-auto pb-1">
+              <button
+                onClick={() => setTxFilter("all")}
+                className="text-[10.5px] px-2.5 py-1 rounded-lg border shrink-0 transition-colors"
+                style={{ borderColor: txFilter === "all" ? TEAL : "rgba(255,255,255,0.08)", color: txFilter === "all" ? TEAL : "#85858C" }}
+              >
+                Todos
+              </button>
+              {CATEGORIES.map((c) => (
+                <button
+                  key={c}
+                  onClick={() => setTxFilter(c)}
+                  className="text-[10.5px] px-2.5 py-1 rounded-lg border shrink-0 transition-colors"
+                  style={{
+                    borderColor: txFilter === c ? CATEGORY_META[c].color : "rgba(255,255,255,0.08)",
+                    color: txFilter === c ? CATEGORY_META[c].color : "#85858C",
+                  }}
+                >
+                  {c}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-col gap-2">
+              {filteredTx.slice().reverse().map((t) => {
+                const meta = CATEGORY_META[t.cat] || CATEGORY_META.General;
+                return (
+                  <div key={t.id} className="group flex items-center justify-between rounded-xl px-3 py-2.5" style={{ background: "#1C1C20" }}>
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div
+                        className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
+                        style={{ background: `${meta.color}1F`, color: meta.color }}
+                      >
+                        <Icon name={meta.icon} size={13} />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-[13px] truncate">{t.label}</div>
+                        <div className="text-[10.5px] text-[#55555C] mt-0.5">
+                          {t.cat} · {FREQ_META[t.freq || "once"].short}
+                          {t.freq === "weekly" && t.daysPerWeek ? ` (${t.daysPerWeek}d/sem)` : ""}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-3 shrink-0">
+                      <span className="text-[13px]" style={{ fontFamily: "'JetBrains Mono', monospace", color: t.type === "income" ? TEAL : ROSE }}>
+                        {t.type === "income" ? "+" : "−"}${fmtMoney(t.amount)}
+                      </span>
+                      <button onClick={() => deleteTx(t.id)} className="opacity-0 group-hover:opacity-100 text-[#85858C] hover:text-[#FF6B7A] transition-all">
+                        <Icon name="Trash2" size={12} />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+              {filteredTx.length === 0 && <EmptyState text="Sin movimientos en esta categoría." />}
+            </div>
+
+            {addingTx ? (
+              <div className="flex flex-col gap-2.5 mt-3 animate-[fadeIn_0.15s_ease]">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <input
+                    autoFocus
+                    value={newTxLabel}
+                    onChange={(e) => setNewTxLabel(e.target.value)}
+                    placeholder="Descripción"
+                    className="flex-1 min-w-[100px] bg-transparent border-b border-white/10 text-[13px] outline-none py-1.5 placeholder:text-[#55555C]"
+                  />
+                  <input
+                    value={newTxAmount}
+                    onChange={(e) => setNewTxAmount(e.target.value)}
+                    placeholder="Monto"
+                    type="number"
+                    className="w-20 bg-transparent border-b border-white/10 text-[13px] outline-none py-1.5 placeholder:text-[#55555C]"
+                  />
+                  <button
+                    onClick={() => setNewTxType(newTxType === "income" ? "expense" : "income")}
+                    className="text-[11px] px-2 py-1 rounded-lg border transition-colors"
+                    style={{ borderColor: newTxType === "income" ? TEAL : ROSE, color: newTxType === "income" ? TEAL : ROSE }}
+                  >
+                    {newTxType === "income" ? "Ingreso" : "Gasto"}
+                  </button>
+                </div>
+
+                <div>
+                  <div className="text-[10px] text-[#55555C] mb-1">¿Cada cuánto es este {newTxType === "income" ? "ingreso" : "gasto"}?</div>
+                  <div className="flex gap-1 flex-wrap">
+                    {FREQUENCIES.map((f) => (
+                      <button
+                        key={f}
+                        onClick={() => setNewTxFreq(f)}
+                        className="text-[11px] px-2.5 py-1.5 rounded-lg border transition-colors"
+                        style={{
+                          borderColor: newTxFreq === f ? (newTxType === "income" ? TEAL : ROSE) : "rgba(255,255,255,0.08)",
+                          background: newTxFreq === f ? `${newTxType === "income" ? TEAL : ROSE}14` : "transparent",
+                          color: newTxFreq === f ? (newTxType === "income" ? TEAL : ROSE) : "#85858C",
+                        }}
+                      >
+                        {FREQ_META[f].label}
+                      </button>
+                    ))}
+                  </div>
+                  {newTxFreq === "weekly" && (
+                    <div className="flex items-center gap-2 mt-2 animate-[fadeIn_0.15s_ease]">
+                      <span className="text-[11px] text-[#85858C]">¿Cuántos días a la semana?</span>
+                      <input
+                        value={newTxDays}
+                        onChange={(e) => setNewTxDays(e.target.value)}
+                        placeholder="ej. 4"
+                        type="number"
+                        min="1"
+                        max="7"
+                        className="w-14 bg-transparent border-b border-white/10 text-[13px] outline-none py-1 placeholder:text-[#55555C]"
+                      />
+                      <span className="text-[10.5px] text-[#55555C]">
+                        {newTxAmount && newTxDays
+                          ? `= $${fmtMoney(Number(newTxAmount) * Number(newTxDays))}/semana`
+                          : "(monto por día trabajado)"}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex gap-1 flex-wrap">
+                  {CATEGORIES.map((c) => (
+                    <button
+                      key={c}
+                      onClick={() => setNewTxCat(c)}
+                      className="text-[10px] px-2 py-1 rounded-lg border transition-colors"
+                      style={{
+                        borderColor: newTxCat === c ? CATEGORY_META[c].color : "rgba(255,255,255,0.08)",
+                        color: newTxCat === c ? CATEGORY_META[c].color : "#85858C",
+                      }}
+                    >
+                      {c}
+                    </button>
+                  ))}
+                </div>
+
+                <button onClick={addTx} className="text-[12px] px-3 py-2 rounded-lg font-medium self-end" style={{ background: TEAL, color: "#0B0B0D" }}>
+                  Añadir
+                </button>
+              </div>
+            ) : (
+              <AddButton onClick={() => setAddingTx(true)} label="Registrar movimiento" />
+            )}
+          </Card>
+        )}
+
+        {tab === "tasks" && (
+          <Card className="p-4 sm:p-5">
+            <div className="flex gap-3 mb-4">
+              <StatChip label="Pendientes" value={pendingTasks.length} color={VIOLET} />
+              <StatChip label="Completadas" value={doneTasks.length} color={VIOLET} />
+            </div>
+
+            <div className="flex flex-col gap-2">
+              {pendingTasks.map((t) => (
+                <div key={t.id} className="group flex items-center gap-3 rounded-xl px-3 py-2.5" style={{ background: "#1C1C20" }}>
+                  <button
+                    onClick={() => toggleTask(t.id)}
+                    className="w-5 h-5 rounded-md flex items-center justify-center border shrink-0 transition-all"
+                    style={{ borderColor: "#3A3A40", background: "transparent" }}
+                  >
+                  </button>
+                  <span className="flex-1 text-[13.5px]">{t.text}</span>
+                  <button onClick={() => deleteTask(t.id)} className="opacity-0 group-hover:opacity-100 text-[#85858C] hover:text-[#FF6B7A] transition-all">
+                    <Icon name="Trash2" size={12} />
+                  </button>
+                </div>
+              ))}
+
+              {doneTasks.length > 0 && (
+                <div className="text-[10.5px] text-[#55555C] mt-2 mb-1">Completadas</div>
+              )}
+              {doneTasks.map((t) => (
+                <div key={t.id} className="group flex items-center gap-3 rounded-xl px-3 py-2.5" style={{ background: "#1C1C20" }}>
+                  <button
+                    onClick={() => toggleTask(t.id)}
+                    className="w-5 h-5 rounded-md flex items-center justify-center border shrink-0 transition-all"
+                    style={{ borderColor: VIOLET, background: VIOLET }}
+                  >
+                    <Icon name="Check" size={12} color="#0B0B0D" strokeWidth={3} />
+                  </button>
+                  <span className="flex-1 text-[13.5px] text-[#65656C] line-through">{t.text}</span>
+                  <button onClick={() => deleteTask(t.id)} className="opacity-0 group-hover:opacity-100 text-[#85858C] hover:text-[#FF6B7A] transition-all">
+                    <Icon name="Trash2" size={12} />
+                  </button>
+                </div>
+              ))}
+
+              {tasks.length === 0 && <EmptyState text="Sin tareas todavía. Añade la primera." />}
+            </div>
+
+            {addingTask ? (
+              <Inline
+                autoFocus
+                value={newTask}
+                onChange={(e) => setNewTask(e.target.value)}
+                onSubmit={addTask}
+                onCancel={() => setAddingTask(false)}
+                placeholder="Nueva tarea…"
+                submitColor={VIOLET}
+              />
+            ) : (
+              <AddButton onClick={() => setAddingTask(true)} label="Añadir tarea" />
+            )}
+          </Card>
+        )}
+
+      </main>
+
+      {/* bottom tab bar */}
+      <nav className="fixed bottom-0 left-0 right-0 border-t border-white/[0.06] backdrop-blur-md" style={{ background: "rgba(11,11,13,0.85)" }}>
+        <div className="max-w-3xl mx-auto flex items-center justify-around px-2 py-2.5">
+          {TABS.map((t) => {
+            const active = tab === t.id;
+            return (
+              <button
+                key={t.id}
+                onClick={() => setTab(t.id)}
+                className="flex flex-col items-center gap-1 px-3 py-1 rounded-xl transition-colors"
+                style={{ background: active ? `${t.color}14` : "transparent" }}
+              >
+                <Icon name={t.icon} size={17} color={active ? t.color : "#65656C"} strokeWidth={active ? 2.4 : 2} />
+                <span className="text-[9.5px]" style={{ color: active ? t.color : "#65656C" }}>
+                  {t.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+    </div>
+  );
+}
+
+const root = ReactDOM.createRoot(document.getElementById("root"));
+root.render(<PersonalOS />);
+const bootStatus = document.getElementById("boot-status");
+if (bootStatus) bootStatus.style.display = "none";
+
+</script>
+<script>
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("sw.js").catch((e) => console.warn("SW registration failed", e));
+    });
+  }
+</script>
+</body>
+</html>
